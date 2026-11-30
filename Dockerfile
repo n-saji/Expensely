@@ -15,8 +15,6 @@ RUN ./gradlew clean build -x test
 # Stage 2: Create minimal runtime image
 FROM eclipse-temurin:17-jre-jammy
 
-RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /app
 
 # Copy the built JAR from builder stage
