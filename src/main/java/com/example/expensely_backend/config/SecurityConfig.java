@@ -48,7 +48,7 @@ public class SecurityConfig {
 				.authorizeHttpRequests(
 						auth -> auth
 								.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-								.requestMatchers("/api/mobile/auth/login", "/api/mobile/auth/refresh",
+								.requestMatchers("/api/mobile/auth/login", "/api/mobile/auth/refresh", "/api/mobile/auth/oauth/prepare", "/api/mobile/auth/oauth/exchange",
 										"/api/users/register", "/api/users/login", "/api/users/logout",
 										"/ping", "/api/users/verify-oauth-login", "/api/users" +
 												"/refresh", "/api/users/verify-otp", "/api/users/resend-otp",

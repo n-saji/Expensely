@@ -30,6 +30,7 @@ public class RedisSession {
 	private static final String USER_SESSIONS_PREFIX = "user:sessions:";
 	private static final String MOBILE_SESSION_PREFIX = "mobile:session:";
 	private static final String MOBILE_USER_SESSIONS_PREFIX = "mobile:user:sessions:";
+	private static final String MOBILE_OAUTH_CODE_PREFIX = "mobile:oauth:code:";
 	private static final String ROTATE_MOBILE_REFRESH = "if redis.call('HGET', KEYS[1], 'userId') ~= ARGV[1] then return 0 end " +
 			"if redis.call('HGET', KEYS[1], 'refreshHash') ~= ARGV[2] then " +
 			"redis.call('DEL', KEYS[1]) redis.call('SREM', KEYS[2], ARGV[6]) return -1 end " +
@@ -78,6 +79,19 @@ public class RedisSession {
 
 	private String mobileSessionKey(String sessionId) { return MOBILE_SESSION_PREFIX + sessionId; }
 	private String mobileUserSessionsKey(String userId) { return MOBILE_USER_SESSIONS_PREFIX + userId; }
+
+	public String createMobileOAuthCode(String userId, String state) {
+		String code = UUID.randomUUID().toString() + UUID.randomUUID();
+		redis.setex(MOBILE_OAUTH_CODE_PREFIX + code, 120, userId + ":" + state);
+		return code;
+	}
+
+	public String consumeMobileOAuthCode(String code, String state) {
+		if (code == null || state == null || !state.matches("[a-fA-F0-9]{32,128}")) return null;
+		String stored = redis.getDel(MOBILE_OAUTH_CODE_PREFIX + code);
+		if (stored == null || !stored.endsWith(":" + state)) return null;
+		return stored.substring(0, stored.length() - state.length() - 1);
+	}
 
 	private static String tokenHash(String token) {
 		try {

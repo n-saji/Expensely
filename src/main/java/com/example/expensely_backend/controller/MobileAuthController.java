@@ -2,6 +2,8 @@ package com.example.expensely_backend.controller;
 
 import com.example.expensely_backend.model.User;
 import com.example.expensely_backend.repository.UserRepository;
+import com.example.expensely_backend.service.OAuthIdentityVerifier;
+import com.example.expensely_backend.service.OAuthService;
 import com.example.expensely_backend.service.RedisSession;
 import com.example.expensely_backend.utils.JwtUtil;
 import io.jsonwebtoken.Claims;
@@ -23,6 +25,8 @@ import java.util.UUID;
 public class MobileAuthController {
 	public record LoginRequest(@NotBlank String identifier, @NotBlank String password) {}
 	public record RefreshRequest(@NotBlank String refreshToken) {}
+	public record OAuthPrepareRequest(@NotBlank String provider, @NotBlank String token, @NotBlank String state) {}
+	public record OAuthExchangeRequest(@NotBlank String code, @NotBlank String state) {}
 	public record SessionResponse(String accessToken, String refreshToken, Instant accessTokenExpiresAt,
 	                              Instant refreshTokenExpiresAt, String sessionId) {
 		static SessionResponse from(JwtUtil.MobileTokens tokens) {
@@ -35,12 +39,45 @@ public class MobileAuthController {
 	private final PasswordEncoder passwords;
 	private final JwtUtil jwt;
 	private final RedisSession sessions;
+	private final OAuthIdentityVerifier identityVerifier;
+	private final OAuthService oAuthService;
 
-	public MobileAuthController(UserRepository users, PasswordEncoder passwords, JwtUtil jwt, RedisSession sessions) {
+	public MobileAuthController(UserRepository users, PasswordEncoder passwords, JwtUtil jwt, RedisSession sessions,
+	                            OAuthIdentityVerifier identityVerifier, OAuthService oAuthService) {
 		this.users = users;
 		this.passwords = passwords;
 		this.jwt = jwt;
 		this.sessions = sessions;
+		this.identityVerifier = identityVerifier;
+		this.oAuthService = oAuthService;
+	}
+
+	@PostMapping("/oauth/prepare")
+	public ResponseEntity<?> prepareOAuth(@Valid @RequestBody OAuthPrepareRequest request) {
+		if (!request.state().matches("[a-fA-F0-9]{32,128}"))
+			return ResponseEntity.badRequest().body(Map.of("code", "INVALID_STATE", "message", "Invalid sign-in state"));
+		try {
+			OAuthIdentityVerifier.Identity identity = identityVerifier.verify(request.provider(), request.token());
+			User user = oAuthService.processOAuthLogin(identity.provider(), identity.providerUserId(), identity.email(), identity.name());
+			if (!Boolean.TRUE.equals(user.getIsActive()))
+				return ResponseEntity.status(403).body(Map.of("code", "ACCOUNT_INACTIVE", "message", "Account is inactive"));
+			return ResponseEntity.ok(Map.of("code", sessions.createMobileOAuthCode(user.getId().toString(), request.state())));
+		} catch (IllegalArgumentException e) {
+			return ResponseEntity.status(401).body(Map.of("code", "INVALID_PROVIDER_PROOF", "message", "Provider identity could not be verified"));
+		}
+	}
+
+	@PostMapping("/oauth/exchange")
+	public ResponseEntity<?> exchangeOAuth(@Valid @RequestBody OAuthExchangeRequest request, HttpServletRequest httpRequest) {
+		String userId = sessions.consumeMobileOAuthCode(request.code(), request.state());
+		if (userId == null) return unauthorized();
+		User user = users.findById(UUID.fromString(userId)).orElse(null);
+		if (user == null || !Boolean.TRUE.equals(user.getIsActive())) return unauthorized();
+		String sessionId = UUID.randomUUID().toString();
+		JwtUtil.MobileTokens tokens = jwt.issueMobileTokens(userId, sessionId);
+		sessions.createMobileSession(userId, sessionId, tokens.refreshToken(),
+				httpRequest.getHeader("User-Agent"), httpRequest.getRemoteAddr());
+		return ResponseEntity.ok(SessionResponse.from(tokens));
 	}
 
 	@PostMapping("/login")

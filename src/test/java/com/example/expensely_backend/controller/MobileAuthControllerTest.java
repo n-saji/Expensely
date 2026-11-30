@@ -3,6 +3,8 @@ package com.example.expensely_backend.controller;
 import com.example.expensely_backend.model.User;
 import com.example.expensely_backend.repository.UserRepository;
 import com.example.expensely_backend.service.RedisSession;
+import com.example.expensely_backend.service.OAuthIdentityVerifier;
+import com.example.expensely_backend.service.OAuthService;
 import com.example.expensely_backend.utils.JwtUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
@@ -21,8 +23,29 @@ class MobileAuthControllerTest {
 	private final UserRepository users = mock(UserRepository.class);
 	private final PasswordEncoder passwords = mock(PasswordEncoder.class);
 	private final RedisSession sessions = mock(RedisSession.class);
+	private final OAuthIdentityVerifier identityVerifier = mock(OAuthIdentityVerifier.class);
+	private final OAuthService oAuthService = mock(OAuthService.class);
 	private final JwtUtil jwt = new JwtUtil("a-secret-long-enough-for-hmac-sha256-signing");
-	private final MobileAuthController controller = new MobileAuthController(users, passwords, jwt, sessions);
+	private final MobileAuthController controller = new MobileAuthController(users, passwords, jwt, sessions, identityVerifier, oAuthService);
+
+	@Test
+	void oauthRequiresVerifiedProofAndConsumesOneTimeCode() {
+		String state = "a".repeat(32);
+		UUID userId = UUID.randomUUID();
+		User user = mock(User.class);
+		when(user.getId()).thenReturn(userId);
+		when(user.getIsActive()).thenReturn(true);
+		when(identityVerifier.verify("google", "proof")).thenReturn(new OAuthIdentityVerifier.Identity("google", "123", "a@example.com", "A"));
+		when(oAuthService.processOAuthLogin("google", "123", "a@example.com", "A")).thenReturn(user);
+		when(sessions.createMobileOAuthCode(userId.toString(), state)).thenReturn("one-time-code");
+		assertEquals(400, controller.prepareOAuth(new MobileAuthController.OAuthPrepareRequest("google", "proof", "bad")).getStatusCode().value());
+		assertEquals(200, controller.prepareOAuth(new MobileAuthController.OAuthPrepareRequest("google", "proof", state)).getStatusCode().value());
+		when(sessions.consumeMobileOAuthCode("one-time-code", state)).thenReturn(userId.toString(), (String) null);
+		when(users.findById(userId)).thenReturn(Optional.of(user));
+		HttpServletRequest request = mock(HttpServletRequest.class);
+		assertEquals(200, controller.exchangeOAuth(new MobileAuthController.OAuthExchangeRequest("one-time-code", state), request).getStatusCode().value());
+		assertEquals(401, controller.exchangeOAuth(new MobileAuthController.OAuthExchangeRequest("one-time-code", state), request).getStatusCode().value());
+	}
 
 	@Test
 	void loginIssuesSessionAndRefreshRotatesOnlyCurrentCredential() {

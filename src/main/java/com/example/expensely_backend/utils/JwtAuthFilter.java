@@ -49,7 +49,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 			return;
 		}
 		if (request.getMethod().equals("OPTIONS") || path.equals("/api/mobile/auth/login") ||
-				path.equals("/api/mobile/auth/refresh") || path.equals("/api/users/login") || path.equals("/api/users/register") || path.equals(
+				path.equals("/api/mobile/auth/refresh") || path.equals("/api/mobile/auth/oauth/prepare") ||
+				path.equals("/api/mobile/auth/oauth/exchange") || path.equals("/api/users/login") || path.equals("/api/users/register") || path.equals(
 				"/ping") || path.equals("/api/users/refresh") || path.equals("/api/users/verify" +
 				"-oauth-login") || path.equals("/api/users/verify-otp") || path.equals(
 				"/api/users/resend-otp") || path.equals("/api/users/request-password-reset") || path.equals(
