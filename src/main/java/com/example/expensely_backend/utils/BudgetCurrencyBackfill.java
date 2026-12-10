@@ -12,9 +12,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.util.ArrayList;
 import java.util.List;
 
 @Component
@@ -52,21 +52,41 @@ public class BudgetCurrencyBackfill {
 			return;
 		}
 		List<Budget> budgets =
-				budgetRepository.findBudgetMissingCurrencySnapshot();
+				budgetRepository.findBudgetNeedingCurrencyOrThresholdRepair();
 
-		BigDecimal usdRate = exchangeRateService.getUsdToCurrencyRate(BASE_CURRENCY);
 		if (!budgets.isEmpty()) {
+			List<Budget> repaired = new ArrayList<>();
 			for (Budget b : budgets) {
-				b.setCurrency(BASE_CURRENCY);
-				b.setExchangeRate(usdRate);
-				if (b.getAmountLimit() != null) {
-					b.setBaseCurrencyAmount(b.getAmountLimit().setScale(2,
-							RoundingMode.HALF_UP));
+				String currency = b.getCurrency() == null || b.getCurrency().isBlank()
+						? BASE_CURRENCY : b.getCurrency().trim().toUpperCase(java.util.Locale.ROOT);
+				if (b.getAmountLimit() == null || b.getAmountLimit().signum() <= 0) {
+					logger.warn("Skipping budget {} with invalid limit during currency backfill.", b.getId());
+					continue;
 				}
+				if (b.getCurrency() == null || b.getBaseCurrencyAmount() == null || b.getExchangeRate() == null) {
+					BigDecimal rate;
+					BigDecimal baseAmount;
+					try {
+						rate = exchangeRateService.getUsdToCurrencyRate(currency);
+						baseAmount = exchangeRateService.convertToUsd(b.getAmountLimit(), currency);
+					} catch (IllegalArgumentException e) {
+						logger.warn("Skipping budget {} during currency backfill: {}", b.getId(), e.getMessage());
+						continue;
+					}
+					b.setExchangeRate(rate);
+					b.setBaseCurrencyAmount(baseAmount);
+				}
+				b.setCurrency(currency);
+				BigDecimal spent = b.getAmountSpent() == null ? BigDecimal.ZERO : b.getAmountSpent();
+				BigDecimal baseAmount = b.getBaseCurrencyAmount();
+				b.setThreshold50Crossed(spent.multiply(BigDecimal.valueOf(100)).compareTo(baseAmount.multiply(BigDecimal.valueOf(50))) >= 0);
+				b.setThreshold75Crossed(spent.multiply(BigDecimal.valueOf(100)).compareTo(baseAmount.multiply(BigDecimal.valueOf(75))) >= 0);
+				b.setThreshold100Crossed(spent.compareTo(baseAmount) >= 0);
+				repaired.add(b);
 			}
-			budgetRepository.saveAll(budgets);
-			logger.info("Backfilled {} budgets with USD currency defaults.",
-					budgets.size());
+			budgetRepository.saveAll(repaired);
+			logger.info("Backfilled currency snapshots and threshold flags for {} budgets.",
+					repaired.size());
 		}
 
 	}

@@ -37,6 +37,16 @@ public class BudgetService {
 	@Autowired
 	private final ExchangeRateService exchangeRateService;
 
+	private void setCurrencySnapshot(Budget budget, BigDecimal limit, String currency) {
+		if (globals.BASE_CURRENCY.equals(currency)) {
+			budget.setBaseCurrencyAmount(limit);
+			budget.setExchangeRate(BigDecimal.ONE);
+		} else {
+			budget.setBaseCurrencyAmount(exchangeRateService.convertToUsd(limit, currency));
+			budget.setExchangeRate(exchangeRateService.getUsdToCurrencyRate(currency));
+		}
+	}
+
 	private float calculatePercentage(BigDecimal amountSpent, BigDecimal amountLimit) {
 		if (amountLimit == null || amountLimit.compareTo(BigDecimal.ZERO) <= 0) {
 			return 0f;
@@ -132,20 +142,10 @@ public class BudgetService {
 			throw new IllegalArgumentException("A budget already exists for this user and category");
 		}
 
-		if (budget.getCurrency() == null || budget.getCurrency().isBlank()) {
-			budget.setCurrency(globals.BASE_CURRENCY);
-			budget.setBaseCurrencyAmount(budget.getAmountLimit());
-			budget.setExchangeRate(BigDecimal.ONE);
-		}
-		if (!budget.getCurrency().equals(globals.BASE_CURRENCY)) {
-			BigDecimal excRateAmount =
-					exchangeRateService.convertToUsd(budget.getAmountLimit(),
-							budget.getCurrency());
-			budget.setBaseCurrencyAmount(excRateAmount);
-			BigDecimal excRate =
-					exchangeRateService.getUsdToCurrencyRate(budget.getCurrency());
-			budget.setExchangeRate(excRate);
-		}
+		String currency = budget.getCurrency() == null || budget.getCurrency().isBlank()
+				? globals.BASE_CURRENCY : budget.getCurrency().trim().toUpperCase(Locale.ROOT);
+		budget.setCurrency(currency);
+		setCurrencySnapshot(budget, budget.getAmountLimit(), currency);
 		try {
 			validateBudget(budget);
 		} catch (Exception e) {
@@ -254,24 +254,25 @@ public class BudgetService {
 			throw new IllegalArgumentException("Currency must not be empty");
 		}
 		try {
-			if (budget.getAmountLimit() != null && !budget.getAmountLimit().subtract(existingBudget.getAmountLimit()).equals(BigDecimal.ZERO)) {
-				BigDecimal excRateAmount =
-						exchangeRateService.convertToUsd(budget.getAmountLimit(),
-								budget.getCurrency());
-				existingBudget.setBaseCurrencyAmount(excRateAmount);
-				BigDecimal excRate =
-						exchangeRateService.getUsdToCurrencyRate(budget.getCurrency());
-				existingBudget.setExchangeRate(excRate);
-				existingBudget.setAmountLimit(budget.getAmountLimit());
+			String currency = budget.getCurrency() == null
+					? existingBudget.getCurrency() : budget.getCurrency().trim().toUpperCase(Locale.ROOT);
+			if (currency == null || currency.isBlank()) {
+				currency = globals.BASE_CURRENCY;
 			}
+			BigDecimal limit = budget.getAmountLimit() == null
+					? existingBudget.getAmountLimit() : budget.getAmountLimit();
+			if (budget.getAmountLimit() != null || budget.getCurrency() != null
+					|| existingBudget.getBaseCurrencyAmount() == null || existingBudget.getExchangeRate() == null) {
+				setCurrencySnapshot(existingBudget, limit, currency);
+			}
+			existingBudget.setAmountLimit(limit);
+			existingBudget.setCurrency(currency);
 			if (budget.getPeriod() != null && (!budget.getPeriod().name().isEmpty()))
 				existingBudget.setPeriod(budget.getPeriod());
 			if (budget.getStartDate() != null)
 				existingBudget.setStartDate(budget.getStartDate());
 			if (budget.getEndDate() != null)
 				existingBudget.setEndDate(budget.getEndDate());
-			if (budget.getCurrency() != null)
-				existingBudget.setCurrency(budget.getCurrency());
 			existingBudget.setUpdatedAt(new java.sql.Timestamp(new Date().getTime()).toLocalDateTime());
 			syncThresholdFlags(existingBudget,
 					calculatePercentage(existingBudget.getAmountSpent(),
