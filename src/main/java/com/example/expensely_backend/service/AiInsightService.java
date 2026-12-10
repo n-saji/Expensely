@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -21,10 +22,12 @@ import java.util.UUID;
 public class AiInsightService {
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
+    private final ExchangeRateService exchangeRateService;
 
-    public AiInsightService(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
+    public AiInsightService(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper, ExchangeRateService exchangeRateService) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
+        this.exchangeRateService = exchangeRateService;
     }
 
     @Transactional(readOnly = true)
@@ -34,16 +37,30 @@ public class AiInsightService {
         List<AiInsightDto> insights = jdbcTemplate.query("""
                 SELECT i.id, i.insight_type, i.severity, i.title, i.description,
                        i.recommendation, i.category, i.confidence,
-                       i.supporting_metrics::text, i.generated_at
+                       i.supporting_metrics::text, i.generated_at, i.subject_key,
+                       f.action AS feedback_action
                 FROM user_ai_refresh_state s
                 JOIN ai_insights i
                   ON i.user_id = s.user_id
                  AND i.period_start = s.relevant_period
                  AND i.generation_id = s.active_generation_id
+                LEFT JOIN ai_insight_feedback f ON f.user_id = i.user_id
+                 AND f.relevant_period = i.period_start AND f.subject_key = i.subject_key
                 WHERE s.user_id = ? AND s.relevant_period = ?
+                  AND (f.action IS NULL OR f.action NOT IN ('DISMISSED', 'EXPECTED')
+                       OR (f.action = 'EXPECTED' AND i.insight_type NOT IN ('NEW_EXPENSE', 'SPENDING_ANOMALY')))
                 ORDER BY i.display_order, i.generated_at DESC
                 """, (rs, rowNum) -> mapInsight(rs), userId, period);
-        return new AiInsightsResponse(status, insights);
+        String preferred = jdbcTemplate.queryForObject("SELECT currency FROM users WHERE id = ?", String.class, userId);
+        String displayCurrency = preferred == null ? "USD" : preferred.toUpperCase(java.util.Locale.ROOT);
+        BigDecimal rate;
+        try {
+            rate = exchangeRateService.getUsdToCurrencyRate(displayCurrency);
+        } catch (IllegalArgumentException exception) {
+            displayCurrency = "USD";
+            rate = BigDecimal.ONE;
+        }
+        return new AiInsightsResponse(status, insights, displayCurrency, rate);
     }
 
     @Transactional(readOnly = true)
@@ -85,7 +102,9 @@ public class AiInsightService {
                     rs.getString("category"),
                     rs.getString("confidence"),
                     metrics,
-                    rs.getObject("generated_at", OffsetDateTime.class)
+                    rs.getObject("generated_at", OffsetDateTime.class),
+                    rs.getString("subject_key"),
+                    rs.getString("feedback_action")
             );
         } catch (Exception exception) {
             throw new SQLException("Invalid stored insight metrics", exception);
@@ -94,5 +113,38 @@ public class AiInsightService {
 
     private LocalDate currentPeriod() {
         return LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1);
+    }
+
+    @Transactional
+    public void setFeedback(UUID userId, UUID insightId, String action) {
+        if (!"DISMISSED".equals(action) && !"EXPECTED".equals(action)) {
+            throw new IllegalArgumentException("Unsupported feedback action");
+        }
+        List<String[]> matches = jdbcTemplate.query("""
+                SELECT i.subject_key, i.insight_type FROM ai_insights i
+                JOIN user_ai_refresh_state s ON s.user_id = i.user_id
+                 AND s.relevant_period = i.period_start AND s.active_generation_id = i.generation_id
+                WHERE i.id = ? AND i.user_id = ? AND i.period_start = ?
+                """, (rs, index) -> new String[]{rs.getString(1), rs.getString(2)}, insightId, userId, currentPeriod());
+        if (matches.isEmpty() || matches.get(0)[0] == null) {
+            throw new IllegalArgumentException("Insight not found in the active month");
+        }
+        if ("EXPECTED".equals(action) && !List.of("NEW_EXPENSE", "SPENDING_ANOMALY").contains(matches.get(0)[1])) {
+            throw new IllegalArgumentException("Only unexpected spending can be marked expected");
+        }
+        jdbcTemplate.update("""
+                INSERT INTO ai_insight_feedback (user_id, relevant_period, subject_key, action)
+                VALUES (?, ?, ?, ?) ON CONFLICT (user_id, relevant_period, subject_key)
+                DO UPDATE SET action = EXCLUDED.action, updated_at = NOW()
+                """, userId, currentPeriod(), matches.get(0)[0], action);
+    }
+
+    @Transactional
+    public void clearFeedback(UUID userId, UUID insightId) {
+        jdbcTemplate.update("""
+                DELETE FROM ai_insight_feedback f USING ai_insights i
+                WHERE i.id = ? AND i.user_id = ? AND f.user_id = i.user_id
+                  AND f.relevant_period = i.period_start AND f.subject_key = i.subject_key
+                """, insightId, userId);
     }
 }

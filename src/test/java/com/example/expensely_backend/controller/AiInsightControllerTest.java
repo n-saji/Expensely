@@ -51,4 +51,24 @@ class AiInsightControllerTest {
     void rejectsMissingAuthentication() {
         assertEquals(HttpStatus.UNAUTHORIZED, controller.getInsights(null).getStatusCode());
     }
+
+    @Test
+    void feedbackRequiresAuthenticatedIdentity() {
+        UUID insightId = UUID.randomUUID();
+        assertEquals(HttpStatus.UNAUTHORIZED,
+                controller.setFeedback(null, insightId, new AiInsightController.FeedbackRequest("EXPECTED")).getStatusCode());
+        assertEquals(HttpStatus.UNAUTHORIZED, controller.clearFeedback(null, insightId).getStatusCode());
+    }
+
+    @Test
+    void storesAndClearsFeedbackForAuthenticatedUser() {
+        UUID userId = UUID.randomUUID();
+        UUID insightId = UUID.randomUUID();
+        var authentication = new TestingAuthenticationToken(userId.toString(), null);
+        assertEquals(HttpStatus.NO_CONTENT,
+                controller.setFeedback(authentication, insightId, new AiInsightController.FeedbackRequest("EXPECTED")).getStatusCode());
+        verify(aiInsightService).setFeedback(userId, insightId, "EXPECTED");
+        assertEquals(HttpStatus.NO_CONTENT, controller.clearFeedback(authentication, insightId).getStatusCode());
+        verify(aiInsightService).clearFeedback(userId, insightId);
+    }
 }

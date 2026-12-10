@@ -3,9 +3,7 @@ package com.example.expensely_backend.controller;
 import com.example.expensely_backend.service.AiInsightService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
 
@@ -34,6 +32,29 @@ public class AiInsightController {
             return ResponseEntity.status(401).body("Unauthorized");
         }
         return ResponseEntity.ok(aiInsightService.getStatus(userId));
+    }
+
+    public record FeedbackRequest(String action) {}
+
+    @PutMapping("/{id}/feedback")
+    public ResponseEntity<?> setFeedback(Authentication authentication, @PathVariable UUID id,
+                                         @RequestBody FeedbackRequest request) {
+        UUID userId = authenticatedUser(authentication);
+        if (userId == null) return ResponseEntity.status(401).build();
+        try {
+            aiInsightService.setFeedback(userId, id, request.action());
+            return ResponseEntity.noContent().build();
+        } catch (IllegalArgumentException exception) {
+            return ResponseEntity.badRequest().body(exception.getMessage());
+        }
+    }
+
+    @DeleteMapping("/{id}/feedback")
+    public ResponseEntity<?> clearFeedback(Authentication authentication, @PathVariable UUID id) {
+        UUID userId = authenticatedUser(authentication);
+        if (userId == null) return ResponseEntity.status(401).build();
+        aiInsightService.clearFeedback(userId, id);
+        return ResponseEntity.noContent().build();
     }
 
     private UUID authenticatedUser(Authentication authentication) {

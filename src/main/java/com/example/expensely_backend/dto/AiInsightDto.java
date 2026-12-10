@@ -15,6 +15,8 @@ public record AiInsightDto(
         String category,
         String confidence,
         JsonNode supportingMetrics,
-        OffsetDateTime generatedAt
+        OffsetDateTime generatedAt,
+        String subjectKey,
+        String feedbackAction
 ) {
 }
